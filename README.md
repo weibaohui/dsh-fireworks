@@ -185,6 +185,7 @@ link 安装的实例改完源码 `npm run build:client` 后刷新页面即生效
 
 | 插件版本 | 适配 dsh 版本 | 备注 |
 |---------|--------------|------|
+| 0.2.0 | 0.2.2-rc.5 / 0.3.0-rc.4 / 0.3.0-rc.5 | 2026-12-25 修复 issue #1：旧宿主保留 `requestRejection` 回退，新宿主 `auth: 'required'` + owner peer；拒绝统一返回非空 JSON，`connection` 访问/调用异常 fail-closed 403；旧宿主 401/403/503 状态码语义不变 |
 | 0.1.6 | 0.1.7-rc.2 | 当前版本；修复配置持久化——storageDomain 打开 spec 缺 valueSchema 导致存过一次配置后域打不开，保存只落内存、宿主重启回默认；POST 保存等域就绪防启动竞态；设置页保存失败不再假「已保存 ✓」 |
 | 0.1.0 | 0.1.7-rc.2 | 已在 @deepseek-ai/dsh@0.1.7-rc.2 下验证运行 |
 

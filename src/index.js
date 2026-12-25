@@ -117,6 +117,71 @@ function readBody(req, limit) {
   })
 }
 
+// ── DSH 0.3 宿主鉴权契约（issue #1）──────────────────────────────────────
+// 0.3.x 已移除 connection.requestRejection：webServer 按路由 auth:'required'
+// 在进入 handler 前完成 Host/Origin + 凭据准入，并把准入的 Peer 作为末尾参数
+// 传入。旧宿主（<= 0.2.2）只传 (req, res)，继续用 requestRejection 兜底。
+// 任何拒绝都返回非空 JSON；访问/调用抛错一律 fail-closed 403。
+
+function normalizeAuthStatus(status) {
+  return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 403
+}
+
+function authErrorMessage(status) {
+  if (status === 401) return 'unauthorized: connection trust check rejected the request'
+  if (status === 503) return 'authentication unavailable: connection trust check failed'
+  return 'forbidden: connection trust check rejected the request'
+}
+
+function sendAuthError(res, status, error) {
+  const safe = normalizeAuthStatus(status)
+  const message = typeof error === 'string' && error !== '' ? error : authErrorMessage(safe)
+  try {
+    res.writeHead(safe, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({ error: message }))
+  } catch { /* 客户端早断：响应写不回去就算了 */ }
+}
+
+function resolvePermissionRejection(ctx, req, hasPeerArg, peer) {
+  if (hasPeerArg) {
+    if (peer === null || typeof peer !== 'object') {
+      return { status: 403, error: 'forbidden: authenticated peer required' }
+    }
+    const principal = peer.principal
+    if (principal === null || typeof principal !== 'object' || principal.kind !== 'owner') {
+      return { status: 403, error: 'forbidden: owner access required' }
+    }
+    if (peer.signal !== undefined && peer.signal !== null && peer.signal.aborted === true) {
+      return { status: 401, error: 'unauthorized: peer is no longer active' }
+    }
+    return undefined
+  }
+  let connection
+  try {
+    connection = ctx.connection
+  } catch {
+    return { status: 403, error: 'forbidden: connection trust check failed' }
+  }
+  if (connection === undefined || connection === null) return undefined
+  if (typeof connection.requestRejection !== 'function') {
+    // 只有 admit() 的过渡宿主本应经 webServer 传入 peer；没有 peer 就 fail-closed。
+    // 两者都没有的更早宿主没有鉴权栅栏，保持放行。
+    if (typeof connection.admit === 'function') {
+      return { status: 403, error: 'forbidden: authenticated peer required' }
+    }
+    return undefined
+  }
+  let rejection
+  try {
+    rejection = connection.requestRejection(req)
+  } catch {
+    return { status: 403, error: 'forbidden: connection trust check failed' }
+  }
+  if (rejection === undefined || rejection === null) return undefined
+  const status = normalizeAuthStatus(rejection)
+  return { status, error: authErrorMessage(status) }
+}
+
 module.exports = {
   name: 'dsh-fireworks',
   inject: ['webServer', 'connection', 'storageDomain'],
@@ -311,11 +376,19 @@ module.exports = {
       const disposeRoute = ctx.webServer.register({
         kind: 'prefix',
         path: '/dsh-fireworks/api',
-        handler: async (req, res) => {
-          const rejection = ctx.connection.requestRejection(req)
-          if (rejection !== undefined) {
-            res.writeHead(rejection)
-            res.end()
+        // 新宿主（0.3.x）由 webServer 按 auth:'required' 完成准入并传入 owner
+        // peer；旧宿主只传 (req, res)，由 resolvePermissionRejection 回退到
+        // connection.requestRejection。新宿主路径绝不触碰 connection API。
+        auth: 'required',
+        handler: async (req, res, ...hostArgs) => {
+          const authError = resolvePermissionRejection(
+            ctx,
+            req,
+            hostArgs.length > 0,
+            hostArgs[hostArgs.length - 1],
+          )
+          if (authError !== undefined) {
+            sendAuthError(res, authError.status, authError.error)
             return
           }
           try {

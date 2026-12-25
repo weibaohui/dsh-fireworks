@@ -93,6 +93,9 @@ function mockRes() {
   }
 }
 
+// 测试直接调用插件 handler，只覆盖「进入 handler 后」的鉴权拒绝（非空 JSON）。
+// DSH 0.3 宿主在进入 handler 前会把无 peer / 已中止 peer 直接拒为纯文本
+// 503/401，该路径由宿主负责，不在下列 JSON 断言范围内。
 async function call(route, method, url, body, options = {}) {
   const req = mockReq(method, url, body)
   const res = mockRes()
@@ -112,8 +115,8 @@ function assertJsonError(res, status, pattern) {
   assert.equal(res.status, status)
   assert.match(res.headers['content-type'] || '', /^application\/json/)
   assert.match(res.headers['cache-control'] || '', /no-store/)
-  assert.notEqual(res.rawBody, '', '拒绝响应必须是非空 JSON')
-  assert.ok(res.json && typeof res.json === 'object', '拒绝响应必须是 JSON 对象')
+  assert.notEqual(res.rawBody, '', '插件 handler 内的鉴权拒绝必须是非空 JSON')
+  assert.ok(res.json && typeof res.json === 'object', '插件 handler 内的鉴权拒绝必须是 JSON 对象')
   assert.equal(typeof res.json.error, 'string')
   assert.ok(res.json.error.length > 0)
   if (pattern) assert.match(res.json.error, pattern)
@@ -157,7 +160,7 @@ test('新宿主：路由声明 auth required，owner peer 放行配置读写与�
   }
 })
 
-test('新宿主：无 peer / 非 owner / 已中止 peer 返回非空 JSON 403/401', async () => {
+test('新宿主（直接调用插件 handler）：无 peer / 非 owner / 已中止 peer 返回非空 JSON 403/401', async () => {
   const env = makeHarness({ mode: 'new' })
   try {
     const cases = [
@@ -198,7 +201,7 @@ test('新宿主：connection getter 抛错也不影响 owner peer 读取配置',
   }
 })
 
-test('旧宿主：requestRejection 状态码保留且拒绝返回非空 JSON', async () => {
+test('旧宿主（插件 handler 路径）：requestRejection 状态码保留且返回非空 JSON', async () => {
   for (const status of [401, 403, 503]) {
     const env = makeHarness({ rejection: status })
     try {
@@ -276,5 +279,46 @@ test('旧宿主：connection 访问抛错或 requestRejection 抛错时 fail-clo
     )
   } finally {
     admitOnly.dispose()
+  }
+})
+
+test('旧宿主：connection.requestRejection / connection.admit 属性 getter 抛错时返回 JSON 403', async () => {
+  const getterCases = [
+    {
+      label: 'requestRejection getter',
+      connection: { get requestRejection() { throw new Error('requestRejection getter exploded') } },
+    },
+    {
+      label: 'admit getter（无 requestRejection）',
+      connection: { get admit() { throw new Error('admit getter exploded') } },
+    },
+    {
+      label: 'admit getter（requestRejection 不可调用）',
+      connection: { requestRejection: 'not-a-function', get admit() { throw new Error('admit getter exploded') } },
+    },
+  ]
+  for (const item of getterCases) {
+    const env = makeHarness({ connection: item.connection })
+    try {
+      const res = await call(env.route, 'GET', '/dsh-fireworks/api/config')
+      assertJsonError(res, 403, /trust check failed/i)
+    } finally {
+      env.dispose()
+    }
+  }
+})
+
+test('旧宿主：存在可调用 requestRejection 时不读取 admit getter（保持短路顺序）', async () => {
+  const connection = {
+    requestRejection: () => undefined,
+    get admit() { throw new Error('admit getter must not be read') },
+  }
+  const env = makeHarness({ connection })
+  try {
+    const res = await call(env.route, 'GET', '/dsh-fireworks/api/config')
+    assert.equal(res.status, 200)
+    assert.equal(res.json.enabled, true)
+  } finally {
+    env.dispose()
   }
 })

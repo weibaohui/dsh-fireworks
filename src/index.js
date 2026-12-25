@@ -122,8 +122,9 @@ function readBody(req, limit) {
 // 在进入 handler 前完成 Host/Origin + 凭据准入，并把准入的 Peer 作为末尾参数
 // 传入。旧宿主（<= 0.2.2）只传 (req, res)，继续用 requestRejection 兜底。
 // 进入插件 handler 后的鉴权拒绝都返回非空 JSON；访问/调用抛错一律 fail-closed
-// 403。注意：0.3.x 宿主在进入 handler 前的准入失败（无 peer / 已中止 peer）由
-// 宿主直接返回纯文本 503/401，插件 sendAuthError 不覆盖这些响应。
+// 403。注意：0.3.x 宿主在进入 handler 前的准入失败由宿主直接返回纯文本（准入
+// 无 peer 时 503、peer 已中止时 401；真实组合下无凭据通常由 connection 返回
+// 401），插件 sendAuthError 不覆盖这些响应。
 
 function normalizeAuthStatus(status) {
   return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 403
@@ -166,17 +167,17 @@ function resolvePermissionRejection(ctx, req, hasPeerArg, peer) {
   }
   if (connection === undefined || connection === null) return undefined
   try {
-    const requestRejection = connection.requestRejection
-    if (typeof requestRejection === 'function') {
-      const rejection = requestRejection(req)
+    // 必须保留 connection 作为 receiver 直接调用（不能先解构再裸调用）：真实旧
+    // 宿主的 Cordis service 方法依赖 this（requestRejection 内部会调用 this.admit）。
+    if (typeof connection.requestRejection === 'function') {
+      const rejection = connection.requestRejection(req)
       if (rejection === undefined || rejection === null) return undefined
       const status = normalizeAuthStatus(rejection)
       return { status, error: authErrorMessage(status) }
     }
     // 只有 admit() 的过渡宿主本应经 webServer 传入 peer；没有 peer 就 fail-closed。
     // 两者都没有的更早宿主没有鉴权栅栏，保持放行。
-    const admit = connection.admit
-    if (typeof admit === 'function') {
+    if (typeof connection.admit === 'function') {
       return { status: 403, error: 'forbidden: authenticated peer required' }
     }
     return undefined

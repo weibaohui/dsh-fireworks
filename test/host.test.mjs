@@ -94,8 +94,9 @@ function mockRes() {
 }
 
 // 测试直接调用插件 handler，只覆盖「进入 handler 后」的鉴权拒绝（非空 JSON）。
-// DSH 0.3 宿主在进入 handler 前会把无 peer / 已中止 peer 直接拒为纯文本
-// 503/401，该路径由宿主负责，不在下列 JSON 断言范围内。
+// DSH 0.3 宿主在进入 handler 前的准入失败会直接返回纯文本（准入无 peer 时
+// 503、peer 已中止时 401；真实组合下无凭据通常由 connection 返回 401），该路径
+// 由宿主负责，不在下列 JSON 断言范围内。
 async function call(route, method, url, body, options = {}) {
   const req = mockReq(method, url, body)
   const res = mockRes()
@@ -320,5 +321,37 @@ test('旧宿主：存在可调用 requestRejection 时不读取 admit getter（�
     assert.equal(res.json.enabled, true)
   } finally {
     env.dispose()
+  }
+})
+
+test('旧宿主：依赖 this 的 requestRejection / admit 方法保持 receiver 绑定（放行与原状态码拒绝）', async () => {
+  // 模拟真实旧宿主 Cordis service：requestRejection 内部调用 this.admit。
+  // 若解构后裸调用，this 丢失 → TypeError → 被 catch 成 403 trust check failed。
+  const allowing = {
+    allow: true,
+    admit(req) { return this.allow ? undefined : 401 },
+    requestRejection(req) { return this.admit(req) },
+  }
+  const envAllowing = makeHarness({ connection: allowing })
+  try {
+    const res = await call(envAllowing.route, 'GET', '/dsh-fireworks/api/config')
+    assert.equal(res.status, 200)
+    assert.equal(res.json.enabled, true)
+  } finally {
+    envAllowing.dispose()
+  }
+
+  const rejecting = {
+    rejection: 403,
+    admit() { return this.rejection },
+    requestRejection() { return this.admit() },
+  }
+  const envRejecting = makeHarness({ connection: rejecting })
+  try {
+    const res = await call(envRejecting.route, 'GET', '/dsh-fireworks/api/config')
+    assertJsonError(res, 403, /connection trust check rejected/i)
+    assert.doesNotMatch(res.json.error, /trust check failed/i)
+  } finally {
+    envRejecting.dispose()
   }
 })
